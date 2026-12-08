@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -61,6 +62,11 @@ type VirtualNodeReconciler struct {
 
 	namespaceManager tenantnamespace.Manager
 	dr               *DeletionRoutine
+
+	// remoteClientFactory and timeNow are kept behind indirections so remote
+	// ShadowPod cleanup can be exercised with fake clients in unit tests.
+	remoteClientFactory func(context.Context, *offloadingv1beta1.VirtualNode) (client.Client, error)
+	timeNow             func() time.Time
 }
 
 // VirtualNodeReconcilerOptions contains the options to create a new VirtualNodeReconciler.
@@ -123,6 +129,12 @@ func (r *VirtualNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, fmt.Errorf("unable to get the virtual-node %q: %w", req.NamespacedName, err)
 	}
 
+	if err := r.cleanupOrphanedShadowPods(ctx, virtualNode); err != nil {
+		// Backup cleanup must not block primary resource reconciliation when the
+		// edge API is unavailable. RequeueAfter retries it independently.
+		klog.Errorf("background ShadowPod cleanup failed: %v", err)
+	}
+
 	if virtualNode.DeletionTimestamp.IsZero() {
 		if !ctrlutil.ContainsFinalizer(virtualNode, virtualNodeControllerFinalizer) {
 			if err := r.ensureVirtualNodeFinalizerPresence(ctx, virtualNode); err != nil {
@@ -177,7 +189,7 @@ func (r *VirtualNodeReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err := r.ensureNamespaceMapPresence(ctx, virtualNode); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: shadowPodCleanupInterval}, nil
 }
 
 func (r *VirtualNodeReconciler) enqueFromNamespaceMap() handler.EventHandler {
