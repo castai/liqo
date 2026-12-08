@@ -123,6 +123,13 @@ func (dr *DeletionRoutine) handle(ctx context.Context, key string) (err error) {
 
 	defer func() {
 		if interr := dr.vnr.Client.Status().Update(ctx, vn); interr != nil {
+			if k8serrors.IsNotFound(interr) {
+				// The finalizer removal can make the VirtualNode disappear before
+				// this deferred status update. That is an expected terminal state,
+				// not a reason to enqueue the node for another deletion attempt.
+				klog.V(4).Infof("VirtualNode %s already deleted; skipping status update", vn.Name)
+				return
+			}
 			if err != nil {
 				klog.Error(err)
 			}
@@ -181,29 +188,14 @@ func (dr *DeletionRoutine) deleteVirtualKubelet(ctx context.Context, vn *offload
 		}
 
 		klog.Infof("Node %s cordoned", node.Name)
-
-		if err := client.IgnoreNotFound(drainNode(ctx, dr.vnr.Client, vn)); err != nil {
-			return fmt.Errorf("error draining node: %w", err)
-		}
-
-		klog.Infof("Node %s drained", node.Name)
 	}
 
-	if !vn.DeletionTimestamp.IsZero() {
-		ForgeCondition(vn,
-			VnConditionMap{
-				offloadingv1beta1.VirtualKubeletConditionType: VnCondition{
-					Status: offloadingv1beta1.DeletingConditionStatusType,
-				},
-			},
-		)
-		if err := dr.vnr.ensureVirtualKubeletDeploymentAbsence(ctx, vn); err != nil {
-			return fmt.Errorf("error deleting virtual kubelet deployment: %w", err)
-		}
+	// Drain even when an external controller already deleted the local Node.
+	// Offloaded pods are selected by VirtualNode name, not by Node existence.
+	if err := client.IgnoreNotFound(drainNode(ctx, dr.vnr.Client, vn)); err != nil {
+		return fmt.Errorf("error draining node: %w", err)
 	}
-
-	// Even node is nil we make sure that no Node resource has been created before the deletion of the VK deployment.
-	klog.Infof("VirtualKubelet deployment %s deleted", vn.Name)
+	klog.Infof("Virtual node %s drained", vn.Name)
 
 	var nodeToDelete *corev1.Node
 
@@ -229,10 +221,32 @@ func (dr *DeletionRoutine) deleteVirtualKubelet(ctx context.Context, vn *offload
 			return fmt.Errorf("error deleting node: %w", err)
 		}
 
-		klog.Infof("Node %s deleted", node.Name)
+		klog.Infof("Node %s deleted", nodeToDelete.Name)
 	} else {
 		klog.Infof("Node of VirtualNode %s already deleted", vn.Name)
 	}
+
+	// Delete remote ShadowPods directly after the local Node is gone, including
+	// DaemonSet reflections and pods left by a drain interrupted in the past.
+	if err := dr.vnr.deleteShadowPodsForVirtualNode(ctx, vn); err != nil {
+		return err
+	}
+
+	// Only now tear down the virtual kubelet, so it can observe reflected Pod
+	// deletions and cleanup errors can be retried without losing remote access.
+	if !vn.DeletionTimestamp.IsZero() {
+		ForgeCondition(vn,
+			VnConditionMap{
+				offloadingv1beta1.VirtualKubeletConditionType: VnCondition{
+					Status: offloadingv1beta1.DeletingConditionStatusType,
+				},
+			},
+		)
+		if err := dr.vnr.ensureVirtualKubeletDeploymentAbsence(ctx, vn); err != nil {
+			return fmt.Errorf("error deleting virtual kubelet deployment: %w", err)
+		}
+	}
+	klog.Infof("VirtualKubelet deployment %s deleted", vn.Name)
 
 	return nil
 }

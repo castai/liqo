@@ -23,7 +23,6 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
@@ -32,7 +31,6 @@ import (
 	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
 	"github.com/liqotech/liqo/pkg/consts"
 	"github.com/liqotech/liqo/pkg/utils/foreigncluster"
-	"github.com/liqotech/liqo/pkg/utils/indexer"
 )
 
 const waitForPodTerminationCheckPeriod = 10 * time.Second
@@ -75,10 +73,10 @@ func drainNode(ctx context.Context, cl client.Client, vn *offloadingv1beta1.Virt
 // getPodsForDeletion lists the pods that are running on our virtual node.
 func getPodsForDeletion(ctx context.Context, cl client.Client, vn *offloadingv1beta1.VirtualNode) (*corev1.PodList, error) {
 	podList := &corev1.PodList{}
+	// Select offloaded pods by label, not by a field-selector index. The latter
+	// is not registered in every manager/cache configuration, and teardown must
+	// also work when the local Node object is already missing.
 	err := cl.List(ctx, podList, &client.ListOptions{
-		FieldSelector: client.MatchingFieldsSelector{
-			Selector: fields.OneTermEqualSelector(indexer.FieldNodeNameFromPod, vn.Name),
-		},
 		LabelSelector: client.MatchingLabelsSelector{
 			Selector: labels.SelectorFromSet(map[string]string{
 				consts.LocalPodLabelKey: consts.LocalPodLabelValue,
@@ -88,9 +86,12 @@ func getPodsForDeletion(ctx context.Context, cl client.Client, vn *offloadingv1b
 
 	podListFiltered := &corev1.PodList{}
 	for i := range podList.Items {
-		if isDaemonSetPod(&podList.Items[i]) {
+		if podList.Items[i].Spec.NodeName != vn.Name {
 			continue
 		}
+		// Unlike a physical node, a virtual node cannot garbage collect its
+		// DaemonSet pods: they are backed by remote ShadowPods. Include them
+		// in the drain so their deletion propagates before the VK is removed.
 		if isMirrorPod(&podList.Items[i]) {
 			continue
 		}
@@ -177,15 +178,6 @@ func waitPodForDelete(ctx context.Context, cl client.Client, pod *corev1.Pod) er
 		}
 		return false, nil
 	})
-}
-
-func isDaemonSetPod(pod *corev1.Pod) bool {
-	for _, ref := range pod.OwnerReferences {
-		if ref.Kind == "DaemonSet" {
-			return true
-		}
-	}
-	return false
 }
 
 func isMirrorPod(pod *corev1.Pod) bool {
