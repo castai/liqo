@@ -42,6 +42,14 @@ const (
 	// LocalPodLabelValue value of the label added to the local pods that have been offloaded/replicated to a remote cluster.
 	LocalPodLabelValue = "true"
 
+	// ShadowPodCleanupRequestedAnnotationKey is set by the VirtualNode controller to request remote ShadowPod deletion
+	// without deleting the local Pod.
+	ShadowPodCleanupRequestedAnnotationKey = "liqo.io/shadowpod-cleanup-requested"
+	// ShadowPodCleanupCompletedAnnotationKey is set by the virtual kubelet after observing the remote ShadowPod absence.
+	ShadowPodCleanupCompletedAnnotationKey = "liqo.io/shadowpod-cleanup-completed"
+	// ShadowPodCleanupAnnotationValueTrue is the value used for ShadowPod cleanup request and completion annotations.
+	ShadowPodCleanupAnnotationValueTrue = "true"
+
 	// ManagedByLabelKey is the label key used to indicate that a given resource is managed by another one.
 	ManagedByLabelKey = "liqo.io/managed-by"
 	// ManagedByShadowPodValue it the label value used to indicate that a given resource is managed by a ShadowPod.

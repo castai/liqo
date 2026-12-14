@@ -50,6 +50,7 @@ import (
 	offloadingv1beta1 "github.com/liqotech/liqo/apis/offloading/v1beta1"
 	offloadingv1beta1clients "github.com/liqotech/liqo/pkg/client/clientset/versioned/typed/offloading/v1beta1"
 	offloadingv1beta1listers "github.com/liqotech/liqo/pkg/client/listers/offloading/v1beta1"
+	"github.com/liqotech/liqo/pkg/consts"
 	podstatusctrl "github.com/liqotech/liqo/pkg/liqo-controller-manager/offloading/podstatus-controller"
 	ipamips "github.com/liqotech/liqo/pkg/utils/ipam/mapping"
 	"github.com/liqotech/liqo/pkg/utils/pod"
@@ -153,6 +154,23 @@ func (npr *NamespacedPodReflector) Handle(ctx context.Context, name string) erro
 
 		klog.V(4).Infof("Local pod %q and remote shadowpod %q both vanished", npr.LocalRef(name), npr.RemoteRef(name))
 		return nil
+	}
+
+	// DaemonSet and mirror pods keep their local Pod while explicitly deleting the remote ShadowPod during VirtualNode draining.
+	// Deleting the local Pods during the drain would instead immediately recreate them on the same Node.
+	if local.Annotations[consts.ShadowPodCleanupRequestedAnnotationKey] == consts.ShadowPodCleanupAnnotationValueTrue {
+		if shadowExists {
+			if shadow.DeletionTimestamp.IsZero() {
+				klog.Infof("Deleting remote shadowpod %q, since cleanup was requested for local pod %q",
+					npr.RemoteRef(name), npr.LocalRef(name))
+				return npr.DeleteRemote(ctx, npr.remoteShadowPodsClient, "ShadowPod", name, shadow.GetUID())
+			}
+			return nil
+		}
+		if local.Annotations[consts.ShadowPodCleanupCompletedAnnotationKey] == consts.ShadowPodCleanupAnnotationValueTrue {
+			return nil
+		}
+		return npr.markShadowPodCleanupCompleted(ctx, local)
 	}
 
 	// The local pod is being terminated, hence mark also the remote one as to be deleted.
@@ -302,6 +320,20 @@ func (npr *NamespacedPodReflector) HandleLabels(ctx context.Context, local *core
 	}
 
 	klog.Infof("Local pod %q labels successfully enforced", npr.LocalRef(local.GetName()))
+	return nil
+}
+
+func (npr *NamespacedPodReflector) markShadowPodCleanupCompleted(ctx context.Context, local *corev1.Pod) error {
+	updated := local.DeepCopy()
+	if updated.Annotations == nil {
+		updated.Annotations = map[string]string{}
+	}
+	updated.Annotations[consts.ShadowPodCleanupCompletedAnnotationKey] = consts.ShadowPodCleanupAnnotationValueTrue
+	if _, err := npr.localPodsClient.Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
+		klog.Errorf("Failed to mark remote cleanup of local pod %q as completed: %v", npr.LocalRef(local.GetName()), err)
+		return err
+	}
+	klog.Infof("Remote cleanup of local pod %q correctly completed", npr.LocalRef(local.GetName()))
 	return nil
 }
 

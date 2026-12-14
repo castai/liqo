@@ -307,6 +307,40 @@ var _ = Describe("Namespaced Pod Reflection Tests", func() {
 					})
 				})
 
+				When("remote cleanup is requested and the shadowpod exists", func() {
+					BeforeEach(func() {
+						local.Annotations[consts.ShadowPodCleanupRequestedAnnotationKey] = consts.ShadowPodCleanupAnnotationValueTrue
+						UpdatePod(client, &local)
+						shadow.SetLabels(forge.ReflectionLabels())
+						CreateShadowPod(liqoClient, &shadow)
+					})
+
+					It("deletes the shadowpod without acknowledging completion yet", func() {
+						Expect(err).NotTo(HaveOccurred())
+						Expect(GetShadowPodError(liqoClient, RemoteNamespace, PodName)).To(BeNotFound())
+						localAfter := GetPod(client, LocalNamespace, PodName)
+						Expect(localAfter.Annotations).NotTo(HaveKey(consts.ShadowPodCleanupCompletedAnnotationKey))
+					})
+				})
+
+				When("remote cleanup is requested and the shadowpod is absent", func() {
+					BeforeEach(func() {
+						local.Annotations[consts.ShadowPodCleanupRequestedAnnotationKey] = consts.ShadowPodCleanupAnnotationValueTrue
+						UpdatePod(client, &local)
+					})
+
+					It("acknowledges completion and never recreates the shadowpod", func() {
+						Expect(err).NotTo(HaveOccurred())
+						localAfter := GetPod(client, LocalNamespace, PodName)
+						Expect(localAfter.Annotations).To(HaveKeyWithValue(consts.ShadowPodCleanupCompletedAnnotationKey,
+							consts.ShadowPodCleanupAnnotationValueTrue))
+						Expect(GetShadowPodError(liqoClient, RemoteNamespace, PodName)).To(BeNotFound())
+
+						Expect(reflector.Handle(trace.ContextWithTrace(ctx, trace.New("Pod")), PodName)).To(Succeed())
+						Expect(GetShadowPodError(liqoClient, RemoteNamespace, PodName)).To(BeNotFound())
+					})
+				})
+
 				When("the remote object already exists, but is not managed by the reflection", WhenBodyRemoteNotManagedByReflection())
 
 				When("the local object is in terminal phase Succeeded", func() {
