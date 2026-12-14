@@ -218,6 +218,12 @@ var _ = Describe("Namespaced Pod Reflection Tests", func() {
 							return true, nil, fmt.Errorf("received patch for unexpected pod %s/%s", patch.GetNamespace(), patch.GetName())
 						}
 
+						if patch.GetPatchType() == types.MergePatchType {
+							if shouldDenyPodPatches {
+								return true, nil, fmt.Errorf("pod patches disabled")
+							}
+							return false, nil, nil
+						}
 						if patch.GetPatchType() != types.ApplyPatchType {
 							return true, nil, fmt.Errorf("unsupported patch type %s", patch.GetPatchType())
 						}
@@ -323,6 +329,28 @@ var _ = Describe("Namespaced Pod Reflection Tests", func() {
 					})
 				})
 
+				When("remote cleanup is requested and the shadowpod is terminating", func() {
+					BeforeEach(func() {
+						local.Annotations[consts.ShadowPodCleanupRequestedAnnotationKey] = consts.ShadowPodCleanupAnnotationValueTrue
+						UpdatePod(client, &local)
+						shadow.SetLabels(forge.ReflectionLabels())
+						shadow.SetDeletionTimestamp(&metav1.Time{Time: time.Now()})
+						CreateShadowPod(liqoClient, &shadow)
+						if c, ok := liqoClient.(*liqoclientfake.Clientset); ok {
+							c.PrependReactor("delete", "shadowpods", func(action testing.Action) (bool, runtime.Object, error) {
+								return true, nil, fmt.Errorf("should not delete a terminating shadowpod")
+							})
+						}
+					})
+
+					It("waits for absence without acknowledging completion", func() {
+						Expect(err).NotTo(HaveOccurred())
+						Expect(GetShadowPodError(liqoClient, RemoteNamespace, PodName)).NotTo(HaveOccurred())
+						localAfter := GetPod(client, LocalNamespace, PodName)
+						Expect(localAfter.Annotations).NotTo(HaveKey(consts.ShadowPodCleanupCompletedAnnotationKey))
+					})
+				})
+
 				When("remote cleanup is requested and the shadowpod is absent", func() {
 					BeforeEach(func() {
 						local.Annotations[consts.ShadowPodCleanupRequestedAnnotationKey] = consts.ShadowPodCleanupAnnotationValueTrue
@@ -405,6 +433,21 @@ var _ = Describe("Namespaced Pod Reflection Tests", func() {
 				When("neither the remote shadowpod nor the remote pod are present", func() {
 					It("should succeed", func() { Expect(err).ToNot(HaveOccurred()) })
 					It("should delete the local pod", func() {
+						Expect(GetPodError(client, LocalNamespace, PodName)).To(BeNotFound())
+					})
+				})
+
+				When("cleanup annotations are present on the terminating local pod", func() {
+					BeforeEach(func() {
+						local.SetAnnotations(map[string]string{
+							consts.ShadowPodCleanupRequestedAnnotationKey: consts.ShadowPodCleanupAnnotationValueTrue,
+							consts.ShadowPodCleanupCompletedAnnotationKey: consts.ShadowPodCleanupAnnotationValueTrue,
+						})
+						UpdatePod(client, &local)
+					})
+
+					It("preserves normal local pod termination", func() {
+						Expect(err).NotTo(HaveOccurred())
 						Expect(GetPodError(client, LocalNamespace, PodName)).To(BeNotFound())
 					})
 				})

@@ -80,9 +80,9 @@ func drainNode(ctx context.Context, cl client.Client, vn *offloadingv1beta1.Virt
 
 // getPodsForDeletion lists the pods that are running on our virtual node.
 func getPodsForDeletion(ctx context.Context, cl client.Client,
-	vn *offloadingv1beta1.VirtualNode) (*corev1.PodList, *corev1.PodList, error) {
+	vn *offloadingv1beta1.VirtualNode) (podsToEvict, podsToCleanup *corev1.PodList, err error) {
 	podList := &corev1.PodList{}
-	err := cl.List(ctx, podList, &client.ListOptions{
+	err = cl.List(ctx, podList, &client.ListOptions{
 		FieldSelector: client.MatchingFieldsSelector{
 			Selector: fields.OneTermEqualSelector(indexer.FieldNodeNameFromPod, vn.Name),
 		},
@@ -92,9 +92,12 @@ func getPodsForDeletion(ctx context.Context, cl client.Client,
 			}),
 		},
 	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing pods for drain of virtual node %q: %w", vn.Name, err)
+	}
 
-	podsToEvict := &corev1.PodList{}
-	podsToCleanup := &corev1.PodList{}
+	podsToEvict = &corev1.PodList{}
+	podsToCleanup = &corev1.PodList{}
 	for i := range podList.Items {
 		if isDaemonSetPod(&podList.Items[i]) || isMirrorPod(&podList.Items[i]) {
 			podsToCleanup.Items = append(podsToCleanup.Items, podList.Items[i])
@@ -105,9 +108,6 @@ func getPodsForDeletion(ctx context.Context, cl client.Client,
 
 	klog.Infof("Drain node %s -> %d pods to evict and %d pods for remote cleanup",
 		vn.Name, len(podsToEvict.Items), len(podsToCleanup.Items))
-	if err != nil {
-		return nil, nil, err
-	}
 	for i := range podsToEvict.Items {
 		klog.V(4).Infof("Drain node %s -> pod %v/%v found",
 			podsToEvict.Items[i].Spec.NodeName, podsToEvict.Items[i].Namespace, podsToEvict.Items[i].Name)

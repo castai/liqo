@@ -16,6 +16,7 @@ package virtualnodectrl
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -39,13 +40,14 @@ var _ = Describe("Drain remote cleanup", func() {
 
 	var (
 		testCtx    context.Context
+		testCancel context.CancelFunc
 		testScheme *runtime.Scheme
 		pod        *corev1.Pod
 		cl         client.Client
 	)
 
 	BeforeEach(func() {
-		testCtx = context.Background()
+		testCtx, testCancel = context.WithTimeout(context.Background(), time.Second)
 		testScheme = runtime.NewScheme()
 		Expect(corev1.AddToScheme(testScheme)).To(Succeed())
 		pod = &corev1.Pod{
@@ -56,6 +58,10 @@ var _ = Describe("Drain remote cleanup", func() {
 			},
 			Spec: corev1.PodSpec{NodeName: nodeName},
 		}
+	})
+
+	AfterEach(func() {
+		testCancel()
 	})
 
 	It("separates eviction candidates from daemonset and mirror pods", func() {
@@ -102,5 +108,33 @@ var _ = Describe("Drain remote cleanup", func() {
 		pod.Annotations[consts.ShadowPodCleanupCompletedAnnotationKey] = consts.ShadowPodCleanupAnnotationValueTrue
 		Expect(cl.Update(testCtx, pod)).To(Succeed())
 		Expect(waitPodsForShadowPodCleanup(testCtx, cl, pods)).To(Succeed())
+	})
+
+	It("returns an error when a pod disappears before acknowledgment", func() {
+		cl = controllerfake.NewClientBuilder().WithScheme(testScheme).Build()
+		pods := &corev1.PodList{Items: []corev1.Pod{*pod}}
+
+		err := waitPodsForShadowPodCleanup(testCtx, cl, pods)
+		Expect(err).To(MatchError(ContainSubstring("disappeared before remote cleanup acknowledgment")))
+	})
+
+	It("returns an error when a pod is recreated before acknowledgment", func() {
+		replacement := pod.DeepCopy()
+		replacement.UID = types.UID("replacement-pod-uid")
+		cl = controllerfake.NewClientBuilder().WithScheme(testScheme).WithObjects(replacement).Build()
+		pods := &corev1.PodList{Items: []corev1.Pod{*pod}}
+
+		err := waitPodsForShadowPodCleanup(testCtx, cl, pods)
+		Expect(err).To(MatchError(ContainSubstring("was recreated before remote cleanup acknowledgment")))
+	})
+
+	It("returns an error when the cleanup wait is canceled", func() {
+		cl = controllerfake.NewClientBuilder().WithScheme(testScheme).WithObjects(pod).Build()
+		pods := &corev1.PodList{Items: []corev1.Pod{*pod}}
+		cancelCtx, cancel := context.WithCancel(testCtx)
+		cancel()
+
+		err := waitPodsForShadowPodCleanup(cancelCtx, cl, pods)
+		Expect(err).To(MatchError(ContainSubstring("context canceled")))
 	})
 })

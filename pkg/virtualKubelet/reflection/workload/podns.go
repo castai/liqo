@@ -16,6 +16,7 @@ package workload
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -158,7 +159,8 @@ func (npr *NamespacedPodReflector) Handle(ctx context.Context, name string) erro
 
 	// DaemonSet and mirror pods keep their local Pod while explicitly deleting the remote ShadowPod during VirtualNode draining.
 	// Deleting the local Pods during the drain would instead immediately recreate them on the same Node.
-	if local.Annotations[consts.ShadowPodCleanupRequestedAnnotationKey] == consts.ShadowPodCleanupAnnotationValueTrue {
+	if local.DeletionTimestamp.IsZero() &&
+		local.Annotations[consts.ShadowPodCleanupRequestedAnnotationKey] == consts.ShadowPodCleanupAnnotationValueTrue {
 		if shadowExists {
 			if shadow.DeletionTimestamp.IsZero() {
 				klog.Infof("Deleting remote shadowpod %q, since cleanup was requested for local pod %q",
@@ -324,12 +326,17 @@ func (npr *NamespacedPodReflector) HandleLabels(ctx context.Context, local *core
 }
 
 func (npr *NamespacedPodReflector) markShadowPodCleanupCompleted(ctx context.Context, local *corev1.Pod) error {
-	updated := local.DeepCopy()
-	if updated.Annotations == nil {
-		updated.Annotations = map[string]string{}
+	patch, err := json.Marshal(map[string]interface{}{
+		"metadata": map[string]interface{}{
+			"annotations": map[string]string{
+				consts.ShadowPodCleanupCompletedAnnotationKey: consts.ShadowPodCleanupAnnotationValueTrue,
+			},
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("marshaling remote cleanup completion patch: %w", err)
 	}
-	updated.Annotations[consts.ShadowPodCleanupCompletedAnnotationKey] = consts.ShadowPodCleanupAnnotationValueTrue
-	if _, err := npr.localPodsClient.Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
+	if _, err := npr.localPodsClient.Patch(ctx, local.Name, types.MergePatchType, patch, metav1.PatchOptions{}); err != nil {
 		klog.Errorf("Failed to mark remote cleanup of local pod %q as completed: %v", npr.LocalRef(local.GetName()), err)
 		return err
 	}
