@@ -28,6 +28,7 @@ DOCKER_REGISTRY="${DOCKER_REGISTRY:-us-docker.pkg.dev}"
 DOCKER_ORGANIZATION="${DOCKER_ORGANIZATION:-castai-hub/library/liqo}"
 DOCKER_TAG="${DOCKER_TAG:-latest}"
 DOCKER_PUSH="${DOCKER_PUSH:-true}"
+DOCKER_SIGN="${DOCKER_SIGN:-true}"
 ARCHS="${ARCHS:-linux/amd64,linux/arm64}"
 
 # Secondary registry: when both are set, the image is also tagged
@@ -97,7 +98,7 @@ docker buildx build --platform "${ARCHS}" \
     "${tag_args[@]}" -f ./build/liqo/Dockerfile . \
     "$(if $DOCKER_PUSH; then echo --push; else echo --load; fi)"
 
-if $DOCKER_PUSH && command -v cosign >/dev/null; then
+if $DOCKER_PUSH && $DOCKER_SIGN && command -v cosign >/dev/null; then
     digest=$(docker buildx imagetools inspect "$image_tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
     for tag in "$image_tag" "${ghcr_tag:-}"; do
         [ -n "$tag" ] || continue

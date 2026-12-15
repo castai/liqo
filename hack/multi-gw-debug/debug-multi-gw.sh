@@ -118,8 +118,8 @@ filter_pods_by_remote_cluster() {
         [ -z "${pod}" ] && continue
         ns="${pod%/*}"
         name="${pod#*/}"
-        if kubectl --context "${ctx}" -n "${ns}" get pod "${name}" -o yaml 2>/dev/null | \
-                grep -q -- "--remote-cluster-id=${remote_cluster_id}"; then
+        if grep -q -- "--remote-cluster-id=${remote_cluster_id}" \
+                < <(kubectl --context "${ctx}" -n "${ns}" get pod "${name}" -o yaml 2>/dev/null); then
             echo "${pod}"
         fi
     done <<< "${pods}"
