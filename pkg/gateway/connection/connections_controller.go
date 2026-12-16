@@ -49,7 +49,7 @@ import (
 // +kubebuilder:rbac:groups=networking.liqo.io,resources=connections,verbs=get;list;create;delete;update;watch
 // +kubebuilder:rbac:groups=networking.liqo.io,resources=connections/status,verbs=get;update;patch
 
-const connCheckerBindRetryTimeout = 5 * time.Minute
+const connCheckerBindRetryTimeout = 2 * time.Minute
 
 // ConnectionsReconciler updates the PublicKey resource used to establish the Wireguard connection.
 type ConnectionsReconciler struct {
