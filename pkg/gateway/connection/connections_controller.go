@@ -49,6 +49,8 @@ import (
 // +kubebuilder:rbac:groups=networking.liqo.io,resources=connections,verbs=get;list;create;delete;update;watch
 // +kubebuilder:rbac:groups=networking.liqo.io,resources=connections/status,verbs=get;update;patch
 
+const connCheckerBindRetryTimeout = 5 * time.Minute
+
 // ConnectionsReconciler updates the PublicKey resource used to establish the Wireguard connection.
 type ConnectionsReconciler struct {
 	ConnChecker    *conncheck.ConnChecker
@@ -74,8 +76,10 @@ func NewConnectionsReconciler(ctx context.Context, cl client.Client,
 		}
 		conncheckOpts.PingBindIP = ip.String()
 	}
+	bindCtx, cancel := context.WithTimeout(ctx, connCheckerBindRetryTimeout)
+	defer cancel()
 	connchecker, err := newConnCheckerWithRetry(
-		ctx, &conncheckOpts, conncheck.NewConnChecker, time.Second)
+		bindCtx, &conncheckOpts, conncheck.NewConnChecker, time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create the connection checker: %w", err)
 	}

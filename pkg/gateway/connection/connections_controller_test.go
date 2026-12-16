@@ -73,3 +73,16 @@ func TestNewConnCheckerWithRetryStopsOnContextCancellation(t *testing.T) {
 	require.Nil(t, checker)
 	require.Equal(t, 1, attempts)
 }
+
+func TestNewConnCheckerWithRetryStopsOnContextDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	newChecker := func(*conncheck.Options) (*conncheck.ConnChecker, error) {
+		return nil, fmt.Errorf("failed to listen: %w", syscall.EADDRNOTAVAIL)
+	}
+
+	checker, err := newConnCheckerWithRetry(ctx, &conncheck.Options{}, newChecker, time.Millisecond)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, checker)
+}
