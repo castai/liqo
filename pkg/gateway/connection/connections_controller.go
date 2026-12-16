@@ -20,12 +20,14 @@ import (
 	"fmt"
 	"net"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -46,6 +48,8 @@ import (
 // cluster-role
 // +kubebuilder:rbac:groups=networking.liqo.io,resources=connections,verbs=get;list;create;delete;update;watch
 // +kubebuilder:rbac:groups=networking.liqo.io,resources=connections/status,verbs=get;update;patch
+
+const connCheckerBindRetryTimeout = 2 * time.Minute
 
 // ConnectionsReconciler updates the PublicKey resource used to establish the Wireguard connection.
 type ConnectionsReconciler struct {
@@ -72,7 +76,9 @@ func NewConnectionsReconciler(ctx context.Context, cl client.Client,
 		}
 		conncheckOpts.PingBindIP = ip.String()
 	}
-	connchecker, err := conncheck.NewConnChecker(&conncheckOpts)
+	bindCtx, cancel := context.WithTimeout(ctx, connCheckerBindRetryTimeout)
+	defer cancel()
+	connchecker, err := newConnCheckerWithRetry(bindCtx, &conncheckOpts, conncheck.NewConnChecker, time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create the connection checker: %w", err)
 	}
@@ -86,6 +92,32 @@ func NewConnectionsReconciler(ctx context.Context, cl client.Client,
 		Options:        options,
 		transitions:    make(chan event.GenericEvent, 1),
 	}, nil
+}
+
+func newConnCheckerWithRetry(
+	ctx context.Context,
+	opts *conncheck.Options,
+	newChecker func(*conncheck.Options) (*conncheck.ConnChecker, error),
+	retryInterval time.Duration,
+) (*conncheck.ConnChecker, error) {
+	var connChecker *conncheck.ConnChecker
+	err := wait.PollUntilContextCancel(ctx, retryInterval, true, func(_ context.Context) (bool, error) {
+		var err error
+		connChecker, err = newChecker(opts)
+		switch {
+		case err == nil:
+			return true, nil
+		case !errors.Is(err, syscall.EADDRNOTAVAIL):
+			return false, err
+		default:
+			klog.V(4).Infof("connection checker bind address is not available, retrying in %s: %v", retryInterval, err)
+			return false, nil
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return connChecker, nil
 }
 
 // Reconcile manage PublicKey resources.
