@@ -78,8 +78,7 @@ func NewConnectionsReconciler(ctx context.Context, cl client.Client,
 	}
 	bindCtx, cancel := context.WithTimeout(ctx, connCheckerBindRetryTimeout)
 	defer cancel()
-	connchecker, err := newConnCheckerWithRetry(
-		bindCtx, &conncheckOpts, conncheck.NewConnChecker, time.Second)
+	connchecker, err := newConnCheckerWithRetry(bindCtx, &conncheckOpts, conncheck.NewConnChecker, time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create the connection checker: %w", err)
 	}
